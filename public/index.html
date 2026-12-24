@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Krikbuzz Live — Real-Time AI Cricket Match Centre</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --accent: #22c55e; --text: #f8fafc; --muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 12px; }
+    .container { max-width: 900px; margin: 0 auto; display: grid; gap: 12px; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--card); border-radius: 12px; border: 1px solid var(--border); }
+    .badge { background: #dc2626; color: #fff; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .score { font-size: 32px; font-weight: 800; color: var(--accent); }
+    .grid-2 { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    @media (min-width: 720px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
+    input, select, button { font-size: 14px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); }
+    button { background: var(--accent); color: #052e16; font-weight: 700; border: none; cursor: pointer; }
+    button.secondary { background: #334155; color: #fff; }
+    .feed { max-height: 280px; overflow-y: auto; display: grid; gap: 8px; }
+    .ball-item { padding: 8px 10px; background: #0f172a; border-radius: 8px; border-left: 3px solid var(--accent); font-size: 14px; }
+    .ball-item.wicket { border-left-color: #ef4444; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .muted { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div><strong>Krikbuzz Live</strong> <span class="badge" aria-live="polite">LIVE</span></div>
+      <div id="authStatus" class="row">
+        <button class="secondary" onclick="showAuthModal()">Login / Sign Up</button>
+      </div>
+    </header>
+
+    <section class="card" aria-label="Live Scoreboard">
+      <div class="muted">India vs Australia — Demo T20</div>
+      <div class="score" id="scoreText">0/0</div>
+      <div class="muted" id="metaText">Overs: 0.0 • RR: 0.00 • Connecting...</div>
+    </section>
+
+    <div class="grid-2">
+      <section class="card" aria-label="Ball by Ball Commentary">
+        <h3>Ball-by-Ball Feed</h3>
+        <div id="ballFeed" class="feed"><div class="muted">Waiting for live deliveries...</div></div>
+      </section>
+
+      <section class="card" aria-label="Ask the Match">
+        <h3>Ask the Match (AI)</h3>
+        <div class="row">
+          <input id="askInput" type="text" placeholder="e.g. Who is the top scorer?" style="flex:1" aria-label="Ask a question about the match" />
+          <button onclick="askMatch()">Ask</button>
+        </div>
+        <p id="askAnswer" class="muted" style="margin-top:10px;">Answers are grounded strictly in live match data.</p>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card" aria-label="Predictions">
+        <h3>Predict Next Over</h3>
+        <div class="row">
+          <select id="predBucket" aria-label="Runs bucket">
+            <option value="0-5">0-5 runs</option>
+            <option value="6-10">6-10 runs</option>
+            <option value="11+">11+ runs</option>
+          </select>
+          <button onclick="submitPrediction()">Lock Prediction</button>
+        </div>
+        <p id="predMsg" class="muted"></p>
+        <h4>Leaderboard</h4>
+        <div id="leaderboard" class="muted">No scored predictions yet.</div>
+      </section>
+
+      <section class="card" aria-label="Fan Chat">
+        <h3>Fan Chat</h3>
+        <div id="chatFeed" class="feed" style="max-height:170px; margin-bottom:8px;"></div>
+        <div class="row">
+          <input id="chatInput" type="text" placeholder="Say something..." style="flex:1" aria-label="Chat message" />
+          <button onclick="sendChat()">Send</button>
+        </div>
+        <p id="chatMsg" class="muted"></p>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const matchId = 'demo';
+    let token = localStorage.getItem('kb_token') || '';
+    let user = JSON.parse(localStorage.getItem('kb_user') || 'null');
+    let lastSeq = 0;
+    let currentInnings = 1;
+    let currentOver = 0;
+    const ballsBySeq = new Map();
+
+    function updateAuthUI() {
+      const el = document.getElementById('authStatus');
+      if (user && token) {
+        el.innerHTML = `<span class="muted">${user.name}</span> <button class="secondary" onclick="logout()">Logout</button>`;
+      } else {
+        el.innerHTML = `<button class="secondary" onclick="quickAuth()">Quick Login / Sign Up</button>`;
+      }
+    }
+
+    async function quickAuth() {
+      const email = prompt('Enter email:');
+      if (!email) return;
+      const password = prompt('Enter password:');
+      if (!password) return;
+      let res = await fetch('/api/auth/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      if (!res.ok) {
+        const name = prompt('Account not found — enter your name to sign up:');
+        if (!name) return;
+        res = await fetch('/api/auth/signup', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password, name })
+        });
+      }
+      const data = await res.json();
+      if (data.token) {
+        token = data.token; user = data.user;
+        localStorage.setItem('kb_token', token);
+        localStorage.setItem('kb_user', JSON.stringify(user));
+        updateAuthUI();
+      } else {
+        alert(data.error || 'Auth failed');
+      }
+    }
+
+    function logout() {
+      token = ''; user = null;
+      localStorage.removeItem('kb_token');
+      localStorage.removeItem('kb_user');
+      updateAuthUI();
+    }
+
+    function renderScoreboard() {
+      const list = Array.from(ballsBySeq.values()).sort((a, b) => a.seq - b.seq);
+      if (!list.length) return;
+      const latestInn = list[list.length - 1].innings;
+      currentInnings = latestInn;
+      const innBalls = list.filter(b => b.innings === latestInn);
+      const runs = innBalls.reduce((s, b) => s + Number(b.runs) + Number(b.extras || 0), 0);
+      const wkts = innBalls.filter(b => b.is_wicket).length;
+      const legal = innBalls.filter(b => b.legal_ball).length;
+      currentOver = Math.floor(legal / 6);
+      const overs = `${currentOver}.${legal % 6}`;
+      const rr = legal > 0 ? ((runs / legal) * 6).toFixed(2) : '0.00';
+
+      document.getElementById('scoreText').textContent = `${runs}/${wkts}`;
+      document.getElementById('metaText').textContent = `Innings ${latestInn} • Overs: ${overs} • RR: ${rr}`;
+    }
+
+    function renderFeed() {
+      const feed = document.getElementById('ballFeed');
+      const list = Array.from(ballsBySeq.values()).sort((a, b) => b.seq - a.seq).slice(0, 20);
+      if (!list.length) return;
+      feed.innerHTML = list.map(b => `
+        <div class="ball-item ${b.is_wicket ? 'wicket' : ''}">
+          <strong>${b.over_num}.${b.ball_in_over}</strong> ${b.bowler} to ${b.batsman} —
+          <b>${b.is_wicket ? 'W' : (b.extra_type ? b.extra_type.toUpperCase() : b.runs)}</b>
+          <div class="muted">${b.commentary || ''}</div>
+        </div>
+      `).join('');
+    }
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws?matchId=${matchId}&since=${lastSeq}`);
+      ws.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === 'ball') {
+          if (msg.seq > lastSeq) lastSeq = msg.seq;
+          ballsBySeq.set(msg.seq, msg);
+          renderScoreboard();
+          renderFeed();
+        } else if (msg.type === 'commentary') {
+          const existing = ballsBySeq.get(msg.seq);
+          if (existing) { existing.commentary = msg.commentary; renderFeed(); }
+        } else if (msg.type === 'chat') {
+          appendChat(msg);
+        }
+      };
+      ws.onclose = () => setTimeout(connectWS, 2000);
+    }
+
+    async function askMatch() {
+      const q = document.getElementById('askInput').value.trim();
+      if (!q) return;
+      document.getElementById('askAnswer').textContent = 'Thinking...';
+      const res = await fetch(`/api/matches/${matchId}/ask`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q })
+      });
+      const data = await res.json();
+      document.getElementById('askAnswer').textContent = data.answer || data.error || 'No answer';
+    }
+
+    async function submitPrediction() {
+      if (!token) return quickAuth();
+      const bucket = document.getElementById('predBucket').value;
+      const nextOver = currentOver + 1;
+      const res = await fetch(`/api/matches/${matchId}/predictions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ innings: currentInnings, over: nextOver, bucket })
+      });
+      const data = await res.json();
+      document.getElementById('predMsg').textContent = res.ok
+        ? `Locked ${bucket} for Over ${nextOver + 1}!`
+        : (data.error || 'Failed');
+      loadLeaderboard();
+    }
+
+    async function loadLeaderboard() {
+      const res = await fetch(`/api/matches/${matchId}/leaderboard`);
+      const data = await res.json();
+      const el = document.getElementById('leaderboard');
+      if (!data.leaderboard?.length) return;
+      el.innerHTML = data.leaderboard.map((u, i) => `${i + 1}. ${u.name} — <b>${u.points} pts</b>`).join('<br/>');
+    }
+
+    function appendChat(m) {
+      const el = document.getElementById('chatFeed');
+      const div = document.createElement('div');
+      div.innerHTML = `<b>${m.user_name}:</b> ${m.text}`;
+      el.appendChild(div);
+      el.scrollTop = el.scrollHeight;
+    }
+
+    async function sendChat() {
+      if (!token) return quickAuth();
+      const input = document.getElementById('chatInput');
+      const text = input.value.trim();
+      if (!text) return;
+      const res = await fetch(`/api/matches/${matchId}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ text })
+      });
+      const data = await res.json();
+      if (res.ok) { input.value = ''; document.getElementById('chatMsg').textContent = ''; }
+      else { document.getElementById('chatMsg').textContent = data.error || 'Blocked'; }
+    }
+
+    updateAuthUI();
+    connectWS();
+    loadLeaderboard();
+    fetch(`/api/matches/${matchId}/chat`).then(r => r.json()).then(d => (d.messages || []).forEach(appendChat));
+  </script>
+</body>
+</html>
